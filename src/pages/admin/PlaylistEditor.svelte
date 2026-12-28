@@ -130,17 +130,19 @@
   const spotifyReady = $derived(player.connected && player.status === 'ready');
 
   function newRow(input: Candidate, fromTrack?: SpTrack): Row {
+    // A song that brings its own Spotify link and year is usable as is: no Spotify requests needed.
+    const linked = !fromTrack && !!input.uri && !!input.year;
     return {
       key: crypto.randomUUID(),
       input,
-      state: 'queued',
+      state: linked ? 'done' : 'queued',
       title: input.title,
       artist: input.artist,
       year: input.year ?? null,
-      uri: fromTrack?.uri ?? null,
+      uri: fromTrack?.uri ?? input.uri ?? null,
       album: fromTrack?.album.name ?? '',
-      confidence: 'red',
-      notes: [],
+      confidence: linked ? 'green' : 'red',
+      notes: linked ? ['imported with your link, not checked'] : [],
       alternatives: [],
       fromTrack,
     };
@@ -194,7 +196,7 @@
           : null;
       aiText = '';
       touch();
-      run();
+      if (rows.some((r) => r.state === 'queued')) run();
     } catch (e) {
       error = (e as Error).message;
     }
@@ -294,23 +296,26 @@
         data = null; // not JSON: probably CSV
       }
       const list = data ? (Array.isArray(data) ? data : data.songs) : null;
-      const linked = Array.isArray(list) && list.length > 0 && list.filter((x) => x?.uri).length >= list.length / 2;
+      const linked = Array.isArray(list) && list.some((x) => x?.uri);
 
       if (linked) {
         if (!Array.isArray(data)) {
           if (!name && data!.name) name = data!.name;
           if (!description && data!.description) description = data!.description;
         }
-        const have = new Set(rows.map((r) => r.uri));
-        let added = 0;
-        for (const x of list!) {
-          if (!x?.uri || have.has(x.uri)) continue;
-          have.add(x.uri);
-          rows.push(rowFromSong({ uri: x.uri, title: x.title ?? '', artist: x.artist ?? '', year: Number(x.year) }));
-          added++;
-        }
-        saved = `Added ${added} songs from ${file.name}. They keep their years; use Re-check to verify them.`;
+        // Songs with a link are kept as they are; the rest are queued for checking, not dropped.
+        const have = new Set(rows.map((r) => r.uri).filter(Boolean));
+        const found = parseAiList(JSON.stringify(list));
+        const withLink = found.filter((c) => c.uri && !have.has(c.uri) && (have.add(c.uri), true));
+        const fresh = [...withLink, ...onlyNew(found.filter((c) => !c.uri))];
+        const added = fresh.map((c) => newRow(c));
+        rows.push(...added);
+        const unchecked = added.filter((r) => r.state !== 'done').length;
+        saved =
+          `Added ${added.length} songs from ${file.name}; ${added.length - unchecked} kept their Spotify link and year` +
+          (unchecked ? `, ${unchecked} still need checking.` : '.');
         touch();
+        if (unchecked && player.connected) run();
       } else {
         const candidates = parseAiList(text);
         const fresh = onlyNew(candidates);
@@ -344,6 +349,7 @@
         if (row.state !== 'queued') continue;
         row.state = 'checking';
         try {
+          if (!row.fromTrack && row.input.uri) row.fromTrack = await getTrack(row.input.uri.split(':')[2]);
           apply(row, row.fromTrack ? await checkTrack(row.fromTrack) : await checkCandidate(row.input));
         } catch (e) {
           if (e instanceof RateLimitError) {

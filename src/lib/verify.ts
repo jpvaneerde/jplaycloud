@@ -2,7 +2,7 @@
 // verified songs: the right Spotify version, a clean title and artist,
 // and the year the recording was first released (MusicBrainz and Wikidata, checked against each other).
 
-import { searchTracks, type SpTrack } from './spotify/api';
+import { parseSpotifyId, searchTracks, type SpTrack } from './spotify/api';
 
 export type Confidence = 'green' | 'yellow' | 'red';
 
@@ -10,6 +10,7 @@ export interface Candidate {
   artist: string;
   title: string;
   year?: number;
+  uri?: string; // a Spotify track the list already names
 }
 
 export interface Checked {
@@ -431,11 +432,13 @@ export function parseAiList(text: string): Candidate[] {
   return looksJson ? parseJsonList(cleaned) : parseCsvList(cleaned);
 }
 
-function toCandidate(artistRaw: unknown, titleRaw: unknown, yearRaw: unknown): Candidate | null {
+function toCandidate(artistRaw: unknown, titleRaw: unknown, yearRaw: unknown, linkRaw?: unknown): Candidate | null {
   const artist = String(artistRaw ?? '').trim();
   const title = String(titleRaw ?? '').trim();
   const y = parseInt(String(yearRaw ?? ''), 10);
-  return artist && title ? { artist, title, year: Number.isFinite(y) ? y : undefined } : null;
+  const trackId = parseSpotifyId(String(linkRaw ?? ''), 'track');
+  const uri = trackId ? `spotify:track:${trackId}` : undefined;
+  return artist && title ? { artist, title, year: Number.isFinite(y) ? y : undefined, uri } : null;
 }
 
 function parseJsonList(cleaned: string): Candidate[] {
@@ -448,7 +451,7 @@ function parseJsonList(cleaned: string): Candidate[] {
   }
   const arr = Array.isArray(data) ? data : ((data as { songs?: unknown[] })?.songs ?? []);
   const out = (arr as Record<string, unknown>[])
-    .map((r) => toCandidate(r.artist ?? r.Artist, r.title ?? r.song ?? r.Title ?? r['song title'], r.year ?? r.Year))
+    .map((r) => toCandidate(r.artist ?? r.Artist, r.title ?? r.song ?? r.Title ?? r['song title'], r.year ?? r.Year, r.uri ?? r.url ?? r.spotify))
     .filter((c): c is Candidate => !!c);
   if (!out.length) throw new Error('Found JSON, but no entries with "artist" and "title".');
   return out;
@@ -487,6 +490,7 @@ function parseCsvList(cleaned: string): Candidate[] {
   let ai = header.findIndex((h) => h.includes('artist'));
   let ti = header.findIndex((h) => h.includes('title') || h.includes('song') || h.includes('track'));
   let yi = header.findIndex((h) => h.includes('year') || h === 'jaar' || h === 'år');
+  const ui = header.findIndex((h) => h === 'uri' || h === 'url' || h === 'spotify');
   let body = lines.slice(1);
   if (ai < 0 || ti < 0) {
     // No header row: assume artist, title, year.
@@ -495,7 +499,7 @@ function parseCsvList(cleaned: string): Candidate[] {
   }
   const out = body
     .map((l) => splitCsvLine(l, sep))
-    .map((f) => toCandidate(f[ai], f[ti], yi >= 0 ? f[yi] : undefined))
+    .map((f) => toCandidate(f[ai], f[ti], yi >= 0 ? f[yi] : undefined, ui >= 0 ? f[ui] : undefined))
     .filter((c): c is Candidate => !!c);
   if (!out.length) throw new Error('No songs found. Use one song per line: artist, title, year.');
   return out;
