@@ -12,6 +12,8 @@
   import { QR_MODE, qrText } from '../../lib/mode';
   import { TV_MODE } from '../../lib/tv';
   import ScannerInvite from '../../lib/ui/ScannerInvite.svelte';
+  import { session } from '../../lib/session.svelte';
+  import { playlists } from '../../lib/playlists.svelte';
 
   let scannerOpen = $state(false);
 
@@ -146,6 +148,50 @@
       playError = `Couldn't pause the game: ${(e as Error).message}`;
     } finally {
       pausing = false;
+    }
+  }
+
+  // "Wrong year?": fix the answer after the reveal, and judge the turn again.
+  let fixing = $state(false);
+  let fixYear = $state('');
+  let fixSave = $state(true);
+  let fixMsg = $state<string | null>(null);
+  let fixFor = '';
+  $effect(() => {
+    const key = `${turn?.playerId}|${song?.uri}`;
+    if (key !== fixFor) {
+      fixFor = key;
+      fixing = false;
+      fixMsg = null;
+    }
+  });
+
+  function openFix() {
+    fixYear = String(song?.year ?? '');
+    fixSave = session.isAdmin;
+    fixMsg = null;
+    fixing = true;
+  }
+
+  async function applyFix(e: SubmitEvent) {
+    e.preventDefault();
+    const y = Number(fixYear);
+    if (!song || !Number.isInteger(y) || y < 1800 || y > new Date().getFullYear() + 1) {
+      fixMsg = 'Type a year like 1984.';
+      return;
+    }
+    const uri = song.uri;
+    const before = song.year;
+    game.correctYear(y);
+    fixing = false;
+    fixMsg = y === before ? null : `Year changed from ${before} to ${y}.`;
+    if (fixSave && y !== before) {
+      try {
+        await playlists.fixYear(uri, y);
+        fixMsg = `Year changed from ${before} to ${y}, and fixed in the playlists.`;
+      } catch (err) {
+        fixMsg = `Year changed for this game, but saving it to the playlists failed: ${(err as Error).message}`;
+      }
     }
   }
 
@@ -322,7 +368,28 @@
           <p class="kicker">{active?.name}'s song</p>
           <h1 class="title">{song.title}</h1>
           <p class="artist">{song.artist}</p>
-          <p class="year-line">Released in <strong class="tabular">{song.year}</strong></p>
+          <p class="year-line">
+            Released in <strong class="tabular">{song.year}</strong>
+            {#if !fixing}<button class="linkish fix-link" onclick={openFix}>Wrong year?</button>{/if}
+          </p>
+          {#if fixing}
+            <form class="fix" onsubmit={applyFix}>
+              <label>
+                Right year
+                <!-- svelte-ignore a11y_autofocus -->
+                <input type="number" inputmode="numeric" min="1800" max="2100" bind:value={fixYear} autofocus />
+              </label>
+              {#if session.isAdmin}
+                <label class="check"><input type="checkbox" bind:checked={fixSave} /> Also fix it in the playlists</label>
+              {/if}
+              <div class="fix-acts">
+                <button class="btn primary small">Fix and check again</button>
+                <button type="button" class="btn ghost small" onclick={() => (fixing = false)}>Cancel</button>
+              </div>
+              <p class="muted small">{appScoring ? 'The placement is checked again with this year: the card goes to whoever was right.' : 'Only the answer on screen changes.'}</p>
+            </form>
+          {/if}
+          {#if fixMsg}<p class="fix-msg muted small">{fixMsg}</p>{/if}
           {#if appScoring}
             <p class="result" class:good={turn?.result?.correct} class:bad={!turn?.result?.correct}>{resultText}</p>
           {:else if stealerNames.length}
@@ -744,6 +811,47 @@
     font-size: clamp(1.1rem, 2vw, 1.5rem);
     font-weight: 700;
     max-width: 36ch;
+  }
+  .fix-link {
+    margin-left: 0.6rem;
+    font-size: 0.85rem;
+    color: var(--accent-2);
+    text-decoration: underline;
+    padding: 0;
+    background: none;
+  }
+  .fix {
+    margin: 0.6rem 0 0;
+    padding: 0.75rem 0.9rem;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--card);
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    max-width: 24rem;
+  }
+  .fix label:not(.check) {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    font-weight: 700;
+  }
+  .fix input[type='number'] {
+    width: 6.5rem;
+    font-size: 1.1rem;
+    font-weight: 800;
+  }
+  .fix-acts {
+    display: flex;
+    gap: 0.5rem;
+  }
+  .fix p,
+  .fix-msg {
+    margin: 0;
+  }
+  .small {
+    font-size: 0.85rem;
   }
   .year-line {
     margin: 0.25rem 0 0;
