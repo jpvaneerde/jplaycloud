@@ -52,6 +52,12 @@ class PlaylistStore {
     return r.playlist;
   }
 
+  /** Fix a song's year in every playlist (admins). */
+  async fixYear(uri: string, year: number) {
+    await api.post('/playlists/song-year', { uri, year });
+    for (const p of this.all) for (const s of p.songs ?? []) if (s.uri === uri) s.year = year;
+  }
+
   async setPublished(id: string, published: boolean) {
     const r = await api.put<{ playlist: Playlist }>(`/playlists/${id}`, { published });
     const i = this.all.findIndex((x) => x.id === id);

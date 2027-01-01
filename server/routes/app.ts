@@ -213,6 +213,34 @@ playlists.put('/:id', requireAdmin, async (c) => {
   return c.json({ playlist: playlistView(row, true) });
 });
 
+// Fix one song's year everywhere (found wrong during a game): every playlist with it, and its card.
+playlists.post('/song-year', requireAdmin, async (c) => {
+  const b = await c.req.json<{ uri?: string; year?: number }>();
+  const uri = String(b.uri ?? '');
+  const year = Number(b.year);
+  if (!uri) throw bad('Which song?');
+  if (!Number.isInteger(year) || year < 1800 || year > 2100) throw bad('Give a year between 1800 and 2100.');
+  let changed = 0;
+  tx(() => {
+    for (const p of all<PlaylistRow>('SELECT * FROM playlists')) {
+      const songs = JSON.parse(p.songs) as Song[];
+      let hit = false;
+      for (const s of songs) {
+        if (s.uri === uri && s.year !== year) {
+          s.year = year;
+          hit = true;
+        }
+      }
+      if (hit) {
+        run('UPDATE playlists SET songs = ?, updated_at = ? WHERE id = ?', JSON.stringify(songs), now(), p.id);
+        changed++;
+      }
+    }
+    run('UPDATE cards SET year = ?, updated_at = ? WHERE uri = ?', year, now(), uri);
+  });
+  return c.json({ ok: true, playlists: changed });
+});
+
 // Printable cards for a playlist: one per song, with its QR link.
 playlists.get('/:id/cards', (c) => {
   const p = get<PlaylistRow>('SELECT * FROM playlists WHERE id = ?', c.req.param('id'));

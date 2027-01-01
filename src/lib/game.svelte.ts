@@ -505,25 +505,52 @@ class Game {
     if (!t || !t.song || t.revealed) return;
     if (this.scoringApp) {
       if (!this.canReveal) return;
-      const active = this.active!;
-      const right = Game.rightSlots(active.timeline, t.song.year);
-      const correct = right.includes(t.placement!);
-      let winnerId: string | null = correct ? active.id : null;
-      if (!correct) {
-        // Hitster: the first stealer (in turn order after the active player) who got it right takes the card.
-        const order = this.turnOrderFrom(active.id).filter((id) => t.stealers.includes(id));
-        winnerId = order.find((id) => right.includes(t.stealSlots?.[id] ?? -1)) ?? null;
-      }
-      if (winnerId) {
-        const w = this.player(winnerId)!;
-        const card: Card = { year: t.song.year, title: t.song.title, artist: t.song.artist, uri: t.song.uri };
-        const at = Game.rightSlots(w.timeline, card.year)[0] ?? w.timeline.length;
-        w.timeline.splice(at, 0, card);
-        if (!this.winnerId && !this.playOn && w.timeline.length >= this.options.cardsToWin) this.winnerId = w.id;
-      }
-      t.result = { correct, winnerId, rightSlots: right };
+      this.judge();
     }
     t.revealed = true;
+  }
+
+  /** Decide who gets the card for the current song's year, and hand it out. */
+  private judge() {
+    const t = this.turn!;
+    const song = t.song!;
+    const active = this.active!;
+    const right = Game.rightSlots(active.timeline, song.year);
+    const correct = right.includes(t.placement!);
+    let winnerId: string | null = correct ? active.id : null;
+    if (!correct) {
+      // Hitster: the first stealer (in turn order after the active player) who got it right takes the card.
+      const order = this.turnOrderFrom(active.id).filter((id) => t.stealers.includes(id));
+      winnerId = order.find((id) => right.includes(t.stealSlots?.[id] ?? -1)) ?? null;
+    }
+    if (winnerId) {
+      const w = this.player(winnerId)!;
+      const card: Card = { year: song.year, title: song.title, artist: song.artist, uri: song.uri };
+      const at = Game.rightSlots(w.timeline, card.year)[0] ?? w.timeline.length;
+      w.timeline.splice(at, 0, card);
+      if (!this.winnerId && !this.playOn && w.timeline.length >= this.options.cardsToWin) this.winnerId = w.id;
+    }
+    t.result = { correct, winnerId, rightSlots: right };
+  }
+
+  /** The revealed year was wrong: use the right one, take the card back from whoever got it,
+   *  and judge the turn again, so the card goes to whoever was actually right. */
+  correctYear(year: number) {
+    const t = this.turn;
+    if (!t?.revealed || !t.song || !Number.isInteger(year) || year === t.song.year) return;
+    if (this.scoringApp && t.result) {
+      const had = t.result.winnerId ? this.player(t.result.winnerId) : null;
+      if (had) {
+        const i = had.timeline.findIndex((c) => c.uri === t.song!.uri);
+        if (i >= 0) had.timeline.splice(i, 1);
+        // That card may have been the winning one.
+        if (this.winnerId === had.id && had.timeline.length < this.options.cardsToWin) this.winnerId = null;
+      }
+      t.song = { ...t.song, year };
+      this.judge();
+    } else {
+      t.song = { ...t.song, year };
+    }
   }
 
   /** Player ids starting after `id`, in turn order. */
